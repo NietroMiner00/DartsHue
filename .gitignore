@@ -4,3 +4,5 @@ __pycache__/
 
 autodarts_tokens.json
 autodarts-caller-legacy.py
+config.json
+data/

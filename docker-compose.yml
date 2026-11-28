@@ -1,0 +1,19 @@
+services:
+  dartshue:
+    build: .
+    container_name: dartshue
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    network_mode: host
+    environment:
+      WEB_HOST: "0.0.0.0"
+      WEB_PORT: "8080"
+      CONFIG_FILE: "/app/data/config.json"
+      TOKEN_FILE: "/app/data/autodarts_tokens.json"
+    # Uncomment to seed initial credentials from a local .env file:
+    # env_file:
+    #   - .env
+    volumes:
+      - ./data:/app/data
+

@@ -8,7 +8,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
 # Install uv and dependencies
-RUN pip install uv && uv sync
+RUN pip install uv && uv sync && uv run test.py
 
 # Copy the rest of the application code
 COPY . .
@@ -17,4 +17,4 @@ COPY . .
 # For example, if it's a web server: EXPOSE 80
 
 # Run the main application
-CMD ["python", "main.py"]
+CMD ["uv", "run", "main.py"]
