@@ -50,6 +50,25 @@ async function refreshPopupStatus() {
     setStatusIndicator("dot-token", "lbl-token", "warn", "Not found");
   }
 
+  const tab = await findAutodartsTab();
+  if (!tab) {
+    setStatusIndicator("dot-board", "lbl-board", "warn", "No tab");
+  } else {
+    try {
+      const boardRes = await chrome.tabs.sendMessage(tab.id, { type: "GET_BOARD_STATUS" });
+      if (!boardRes || !boardRes.hasButton) {
+        setStatusIndicator("dot-board", "lbl-board", "warn", "Not in game");
+      } else if (boardRes.active) {
+        const camText = boardRes.label ? `Camera ${boardRes.label} (switching...)` : "Camera active";
+        setStatusIndicator("dot-board", "lbl-board", "warn", camText);
+      } else {
+        setStatusIndicator("dot-board", "lbl-board", "ok", "Virtual Board");
+      }
+    } catch (_) {
+      setStatusIndicator("dot-board", "lbl-board", "warn", "Reload tab");
+    }
+  }
+
   const serverUrl = document.getElementById("serverUrl").value.trim();
   if (!serverUrl) {
     setStatusIndicator("dot-srv", "lbl-srv", "warn", "No URL set");
@@ -127,7 +146,8 @@ async function init() {
     try {
       const resp = await chrome.tabs.sendMessage(tab.id, { type: "SWITCH_TO_VIRTUAL_NOW" });
       if (resp && resp.ok) {
-        setFeedback("Switched to virtual dartboard (3x click).", "ok");
+        setFeedback("Switched to virtual dartboard.", "ok");
+        setTimeout(refreshPopupStatus, 300);
       } else {
         setFeedback((resp && resp.error) || "Button not found.", "err");
       }
