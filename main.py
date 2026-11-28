@@ -1853,6 +1853,14 @@ init();
 """
 
 
+def _remove_stale_tokens():
+    if os.path.exists(TOKEN_FILE):
+        try:
+            os.remove(TOKEN_FILE)
+        except Exception as e:
+            print(f"Error removing stale token file: {e}")
+
+
 class ConfigHTTPHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Suppress noisy status-polling logs while keeping error logs visible
@@ -1860,10 +1868,22 @@ class ConfigHTTPHandler(BaseHTTPRequestHandler):
             return
         super().log_message(format, *args)
 
+    def _send_cors_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_json(self, code, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self._send_cors_headers()
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1990,11 +2010,7 @@ class ConfigHTTPHandler(BaseHTTPRequestHandler):
             if hue_changed:
                 init_hue()
             if new_cfg["autodarts"]["refresh_token"] != old_cfg["autodarts"]["refresh_token"]:
-                if os.path.exists(TOKEN_FILE):
-                    try:
-                        os.remove(TOKEN_FILE)
-                    except Exception as e:
-                        print(f"Error removing stale token file: {e}")
+                _remove_stale_tokens()
             if ad_changed:
                 reconnect_event.set()
 
@@ -2005,6 +2021,30 @@ class ConfigHTTPHandler(BaseHTTPRequestHandler):
                     "config": new_cfg,
                     "restart_server_required": server_changed,
                 },
+            )
+            return
+
+        if path == "/api/autodarts/token":
+            refresh_token = str(body.get("refresh_token") or "").strip()
+            if not refresh_token:
+                self._send_json(400, {"ok": False, "error": "refresh_token is required."})
+                return
+            client_id = str(body.get("client_id") or "").strip()
+
+            cur = get_config_snapshot()
+            cur["autodarts"]["refresh_token"] = refresh_token
+            if client_id:
+                cur["autodarts"]["client_id"] = client_id
+            new_cfg = save_config(cur)
+            with config_lock:
+                config = new_cfg
+
+            _remove_stale_tokens()
+            _set_status(last_event="Refresh token updated via extension")
+            reconnect_event.set()
+            self._send_json(
+                200,
+                {"ok": True, "message": "Refresh token saved and reconnect triggered."},
             )
             return
 

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "DartsHue Helper",
+  "version": "1.0.0",
+  "description": "Switches play.autodarts.com to the virtual dartboard in-game and sends the Autodarts refresh token to your DartsHue LED server.",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://play.autodarts.com/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "DartsHue Helper"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://play.autodarts.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
+
