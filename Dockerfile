@@ -5,7 +5,7 @@ FROM arm32v7/python:3.9-slim-buster
 WORKDIR /app
 
 # Copy pyproject.toml and uv.lock (if using uv) first to leverage Docker cache
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock test.py ./
 
 # Install uv and dependencies
 RUN pip install uv && uv sync && uv run test.py

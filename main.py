@@ -87,10 +87,8 @@ def get_default_config():
             "light_id2": _env_int("HUE_LIGHT_ID2", 1),
         },
         "autodarts": {
-            "email": os.getenv("AUTODARTS_EMAIL") or "",
-            "password": os.getenv("AUTODARTS_PASSWORD") or "",
-            "client_id": os.getenv("AUTODARTS_CLIENT_ID") or "",
-            "client_secret": os.getenv("AUTODARTS_CLIENT_SECRET") or "",
+            "refresh_token": os.getenv("AUTODARTS_REFRESH_TOKEN") or "",
+            "client_id": os.getenv("AUTODARTS_CLIENT_ID") or "autodarts-play",
             "board_id": "",
         },
         "events": {
@@ -240,10 +238,9 @@ def sanitize_config(raw):
     }
 
     merged["autodarts"] = {
-        "email": str(merged["autodarts"].get("email") or "").strip(),
-        "password": str(merged["autodarts"].get("password") or ""),
-        "client_id": str(merged["autodarts"].get("client_id") or "").strip(),
-        "client_secret": str(merged["autodarts"].get("client_secret") or "").strip(),
+        "refresh_token": str(merged["autodarts"].get("refresh_token") or "").strip(),
+        "client_id": str(merged["autodarts"].get("client_id") or "autodarts-play").strip()
+        or "autodarts-play",
         "board_id": str(merged["autodarts"].get("board_id") or "").strip(),
     }
 
@@ -339,8 +336,10 @@ def load_tokens():
 def save_tokens(tokens):
     try:
         _ensure_parent_dir(TOKEN_FILE)
-        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
+        tmp_path = f"{TOKEN_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(tokens, f, indent=4)
+        os.replace(tmp_path, TOKEN_FILE)
         print(f"Tokens saved to {TOKEN_FILE}")
     except Exception as e:
         print(f"Error saving tokens: {e}")
@@ -740,19 +739,31 @@ def _close_client_ws(active_client):
             pass
 
 
+def _on_tokens_refreshed(tokens):
+    global config
+    save_tokens(tokens)
+    new_rt = str(tokens.get("refresh_token") or "").strip()
+    if new_rt:
+        cur = get_config_snapshot()
+        if cur["autodarts"].get("refresh_token") != new_rt:
+            cur["autodarts"]["refresh_token"] = new_rt
+            new_cfg = save_config(cur)
+            with config_lock:
+                config = new_cfg
+
+
 def autodarts_worker():
     global client
     while not stop_event.is_set():
         reconnect_event.clear()
         cfg = get_config_snapshot()
         ad_cfg = cfg["autodarts"]
-        email = ad_cfg.get("email", "")
-        password = ad_cfg.get("password", "")
-        client_id = ad_cfg.get("client_id", "")
-        client_secret = ad_cfg.get("client_secret", "")
+        refresh_token = ad_cfg.get("refresh_token", "")
+        client_id = ad_cfg.get("client_id", "autodarts-play") or "autodarts-play"
         preferred_board_id = ad_cfg.get("board_id", "")
 
-        if not (email and password and client_id and client_secret):
+        saved_tokens = load_tokens()
+        if not refresh_token and not (saved_tokens and saved_tokens.get("refresh_token")):
             _set_status(
                 autodarts_status="Not configured",
                 ws_connected=False,
@@ -764,27 +775,24 @@ def autodarts_worker():
             continue
 
         new_client = AutodartsClient(
-            email=email,
-            password=password,
+            refresh_token=refresh_token,
             client_id=client_id,
-            client_secret=client_secret,
+            on_tokens_refreshed=_on_tokens_refreshed,
         )
         with state_lock:
             client = new_client
 
-        saved_tokens = load_tokens()
         if saved_tokens:
             new_client.load_tokens(saved_tokens)
 
         try:
             _set_status(autodarts_status="Connecting...", ws_connected=False)
-            if new_client.access_token is None:
-                print("No token found, logging in...")
-                new_tokens = new_client.login()
-                save_tokens(new_tokens)
-                print("Successfully logged in and tokens saved.")
+            if not new_client.access_token or time.time() >= new_client.token_expiry:
+                print("Refreshing Autodarts access token...")
+                new_client.refresh_access_token()
+                print("Autodarts access token obtained and saved.")
             else:
-                print("Loaded tokens from file.")
+                print("Loaded valid tokens from file.")
 
             new_client.start_websocket(on_message_callback=handle_live_data)
 
@@ -837,6 +845,8 @@ def autodarts_worker():
                 and not stop_event.is_set()
                 and not reconnect_event.is_set()
             ):
+                if time.time() >= new_client.token_expiry:
+                    new_client.refresh_access_token()
                 time.sleep(0.5)
 
             _close_client_ws(new_client)
@@ -1204,28 +1214,16 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card">
       <h2>Autodarts &amp; Web Server</h2>
       <div class="field">
-        <label for="ad_email">Email</label>
-        <input id="ad_email" type="text">
+        <label for="ad_refresh_token">Refresh Token</label>
+        <div class="input-row">
+          <input id="ad_refresh_token" type="password" placeholder="Paste Autodarts refresh_token">
+          <button type="button" class="small" onclick="toggleSecret('ad_refresh_token', this)">Show</button>
+        </div>
+        <div class="note">Rotated automatically whenever a new access token is issued.</div>
       </div>
       <div class="field">
-        <label for="ad_password">Password</label>
-        <div class="input-row">
-          <input id="ad_password" type="password">
-          <button type="button" class="small" onclick="toggleSecret('ad_password', this)">Show</button>
-        </div>
-      </div>
-      <div class="inline-grid">
-        <div class="field">
-          <label for="ad_client_id">Client ID</label>
-          <input id="ad_client_id" type="text">
-        </div>
-        <div class="field">
-          <label for="ad_client_secret">Client Secret</label>
-          <div class="input-row">
-            <input id="ad_client_secret" type="password">
-            <button type="button" class="small" onclick="toggleSecret('ad_client_secret', this)">Show</button>
-          </div>
-        </div>
+        <label for="ad_client_id">Client ID</label>
+        <input id="ad_client_id" type="text" placeholder="autodarts-play">
       </div>
       <div class="field">
         <label for="ad_board_id">Board ID (optional, defaults to first board)</label>
@@ -1532,6 +1530,8 @@ function deleteScoreRule(idx) {
   renderRules();
 }
 
+let loadedRefreshToken = "";
+
 function populateForm(cfg) {
   currentConfig = cfg;
   document.getElementById("hue_bridge_ip").value = cfg.hue.bridge_ip || "";
@@ -1539,10 +1539,9 @@ function populateForm(cfg) {
   document.getElementById("hue_light_id").value = cfg.hue.light_id ?? 0;
   document.getElementById("hue_light_id2").value = cfg.hue.light_id2 ?? 1;
 
-  document.getElementById("ad_email").value = cfg.autodarts.email || "";
-  document.getElementById("ad_password").value = cfg.autodarts.password || "";
-  document.getElementById("ad_client_id").value = cfg.autodarts.client_id || "";
-  document.getElementById("ad_client_secret").value = cfg.autodarts.client_secret || "";
+  loadedRefreshToken = cfg.autodarts.refresh_token || "";
+  document.getElementById("ad_refresh_token").value = loadedRefreshToken;
+  document.getElementById("ad_client_id").value = cfg.autodarts.client_id || "autodarts-play";
   document.getElementById("ad_board_id").value = cfg.autodarts.board_id || "";
 
   document.getElementById("srv_host").value = cfg.server.host || "0.0.0.0";
@@ -1560,6 +1559,14 @@ function collectPayload() {
     const act = readActionFromDom(prefix, key === "game_finished");
     eventsOut[key] = Object.assign({ label: ev.label }, act);
   }
+  const adPayload = {
+    client_id: document.getElementById("ad_client_id").value.trim() || "autodarts-play",
+    board_id: document.getElementById("ad_board_id").value.trim(),
+  };
+  const currentRefreshToken = document.getElementById("ad_refresh_token").value.trim();
+  if (currentRefreshToken !== loadedRefreshToken) {
+    adPayload.refresh_token = currentRefreshToken;
+  }
   return {
     server: {
       host: document.getElementById("srv_host").value.trim() || "0.0.0.0",
@@ -1571,13 +1578,7 @@ function collectPayload() {
       light_id: parseInt(document.getElementById("hue_light_id").value, 10) || 0,
       light_id2: parseInt(document.getElementById("hue_light_id2").value, 10) || 0,
     },
-    autodarts: {
-      email: document.getElementById("ad_email").value.trim(),
-      password: document.getElementById("ad_password").value,
-      client_id: document.getElementById("ad_client_id").value.trim(),
-      client_secret: document.getElementById("ad_client_secret").value.trim(),
-      board_id: document.getElementById("ad_board_id").value.trim(),
-    },
+    autodarts: adPayload,
     events: eventsOut,
     score_rules: currentConfig.score_rules,
   };
@@ -1971,6 +1972,13 @@ class ConfigHTTPHandler(BaseHTTPRequestHandler):
 
         if path == "/api/config":
             old_cfg = get_config_snapshot()
+            if isinstance(body, dict):
+                ad_body = body.get("autodarts")
+                if not isinstance(ad_body, dict):
+                    ad_body = {}
+                    body["autodarts"] = ad_body
+                if "refresh_token" not in ad_body:
+                    ad_body["refresh_token"] = old_cfg["autodarts"].get("refresh_token", "")
             new_cfg = save_config(body)
             with config_lock:
                 config = new_cfg
@@ -1981,6 +1989,12 @@ class ConfigHTTPHandler(BaseHTTPRequestHandler):
 
             if hue_changed:
                 init_hue()
+            if new_cfg["autodarts"]["refresh_token"] != old_cfg["autodarts"]["refresh_token"]:
+                if os.path.exists(TOKEN_FILE):
+                    try:
+                        os.remove(TOKEN_FILE)
+                    except Exception as e:
+                        print(f"Error removing stale token file: {e}")
             if ad_changed:
                 reconnect_event.set()
 

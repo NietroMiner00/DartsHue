@@ -8,15 +8,15 @@ class AutodartsClient:
     """
     A Python wrapper for the Autodarts REST API.
     """
-    def __init__(self, email, password, client_id, client_secret):
+    def __init__(self, refresh_token=None, client_id="autodarts-play", on_tokens_refreshed=None):
         # Configuration
-        self.email = email
-        self.password = password
-        self.client_id = client_id
-        self.client_secret = client_secret
-        
+        self.refresh_token = refresh_token
+        self.client_id = client_id or "autodarts-play"
+        self.on_tokens_refreshed = on_tokens_refreshed
+        self._token_lock = threading.Lock()
+
         # Base URLs
-        self.AUTH_URL = "https://login.autodarts.io/realms/autodarts/protocol/openid-connect/token"
+        self.AUTH_URL = "https://api.autodarts.com/auth/v1/refresh"
         self.BASE_URL_GS = "https://api.autodarts.io/gs/v0"
         self.BASE_URL_AS = "https://api.autodarts.io/as/v0"
         self.BASE_URL_BS = "https://api.autodarts.io/bs/v0"
@@ -24,63 +24,64 @@ class AutodartsClient:
 
         # Token Management
         self.access_token = None
-        self.refresh_token = None
         self.token_expiry = 0
         self.ws = None
 
     # --- Authentication Logic ---
 
     def login(self):
-        """Authenticates with Keycloak and retrieves Bearer tokens."""
-        payload = {
-            'grant_type': 'password',
-            'username': self.email,
-            'password': self.password,
-            'client_id': self.client_id,
-            'client_secret': self.client_secret,
-            'scope': 'openid'
-        }
-        response = requests.post(self.AUTH_URL, data=payload)
-        response.raise_for_status()
-        
-        data = response.json()
-        self.access_token = data['access_token']
-        self.refresh_token = data.get('refresh_token')
-        self.token_expiry = time.time() + data['expires_in']
-        return data
+        """Obtains an access token using the configured refresh token."""
+        return self.refresh_access_token()
 
     def load_tokens(self, tokens):
         """Loads authentication tokens into the client."""
         self.access_token = tokens.get('access_token')
-        self.refresh_token = tokens.get('refresh_token')
+        if tokens.get('refresh_token'):
+            self.refresh_token = tokens.get('refresh_token')
         self.token_expiry = tokens.get('token_expiry', 0)
 
     def refresh_access_token(self):
-        """Refreshes the access token using the refresh token."""
-        if not self.refresh_token:
-            return self.login()
+        """Refreshes the access token via the Autodarts refresh endpoint."""
+        with self._token_lock:
+            if not self.refresh_token:
+                raise ValueError("No Autodarts refresh token configured.")
 
-        payload = {
-            'grant_type': 'refresh_token',
-            'refresh_token': self.refresh_token,
-            'client_id': self.client_id,
-            'client_secret': self.client_secret,
-        }
-        response = requests.post(self.AUTH_URL, data=payload)
-        
-        if response.status_code == 200:
+            headers = {
+                "accept": "*/*",
+                "content-type": "application/json",
+                "origin": "https://play.autodarts.com",
+                "referer": "https://play.autodarts.com/",
+            }
+            payload = {
+                "refresh_token": self.refresh_token,
+                "client_id": self.client_id,
+            }
+            response = requests.post(
+                self.AUTH_URL, headers=headers, json=payload, timeout=15
+            )
+            response.raise_for_status()
+
             data = response.json()
             self.access_token = data['access_token']
-            self.refresh_token = data.get('refresh_token', self.refresh_token) # Keep old one if not provided
-            self.token_expiry = time.time() + data['expires_in']
-            return data
-        else:
-            # If refresh fails, fall back to a full login
-            return self.login()
- 
+            if data.get('refresh_token'):
+                self.refresh_token = data['refresh_token']
+            expires_in = int(data.get('expires_in', 900))
+            self.token_expiry = time.time() + max(0, expires_in - 30)
+
+            token_state = {
+                'access_token': self.access_token,
+                'refresh_token': self.refresh_token,
+                'expires_in': expires_in,
+                'token_expiry': self.token_expiry,
+                'token_type': data.get('token_type', 'Bearer'),
+            }
+            if self.on_tokens_refreshed:
+                self.on_tokens_refreshed(token_state)
+            return token_state
+
     def _get_headers(self):
         """Ensures token is valid and returns authorization headers."""
-        if time.time() >= self.token_expiry:
+        if not self.access_token or time.time() >= self.token_expiry:
             self.refresh_access_token()
         return {'Authorization': f'Bearer {self.access_token}'}
 
